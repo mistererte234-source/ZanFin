@@ -2890,8 +2890,46 @@ function totalPajak(pid) {
   const tx = txnsOf(pid);
   const pph22 = tx.reduce((s, x) => s + (x.tax_pph22 || 0), 0);
   const pph23 = tx.reduce((s, x) => s + (x.tax_pph23 || 0), 0);
+  const pph42 = tx.reduce((s, x) => s + (x.tax_pph42 || 0), 0);
   const ppn = tx.reduce((s, x) => s + (x.tax_ppn || 0), 0);
-  return { pph21, pph22, pph23, ppn, total: pph21 + pph22 + pph23 + ppn };
+  return { pph21, pph22, pph23, pph42, ppn, total: pph21 + pph22 + pph23 + pph42 + ppn };
+}
+
+function pajakSplit(p) {
+  const nar = bpNarasumberRows(p.id);
+  const sewa = bpSewaRows(p.id);
+  const sendiriRows = nar.concat(sewa);
+  const narIds = new Set(nar.map(r => r.id));
+
+  let sendiriLunas = 0, sendiriProses = 0, sendiriPending = 0, nBelum = 0;
+  sendiriRows.forEach(r => {
+    const st = bpRowSt(p, r);
+    const amt = r.deposit || 0;
+    if (st === 'lunas') sendiriLunas += amt;
+    else if (st === 'billing' || st === 'terbit') { sendiriProses += amt; nBelum++; }
+    else { sendiriPending += amt; nBelum++; }
+  });
+  const sendiriTotal = sendiriLunas + sendiriProses + sendiriPending;
+  const sendiriSisa = sendiriProses + sendiriPending;
+
+  const narTotal = nar.reduce((s, r) => s + (r.deposit || 0), 0);
+  const pph23Total = sewa.filter(r => r.type === 'kendaraan').reduce((s, r) => s + (r.deposit || 0), 0);
+  const pph42Total = sewa.filter(r => r.type === 'rumah').reduce((s, r) => s + (r.deposit || 0), 0);
+
+  const unairPays = payrollsOf(p.id).filter(pay => !narIds.has(pay.id));
+  const unairTotal = unairPays.reduce((s, x) => s + (x.tax_amt || 0), 0);
+
+  const tx = txnsOf(p.id);
+  const pph22 = tx.reduce((s, x) => s + (x.tax_pph22 || 0), 0);
+  const ppn = tx.reduce((s, x) => s + (x.tax_ppn || 0), 0);
+
+  return {
+    sendiriTotal, sendiriLunas, sendiriProses, sendiriPending, sendiriSisa, nBelum,
+    narTotal, pph23Total, pph42Total,
+    unairTotal, unairCount: unairPays.length,
+    pph22, ppn,
+    grandTotal: sendiriTotal + unairTotal + pph22 + ppn
+  };
 }
 
 /* ==========================================================================
@@ -3025,6 +3063,7 @@ function vNadi() {
   const real = totalRealisasi(p.id);
   const pct = p.pagu ? Math.min(100, Math.round((real / p.pagu) * 100)) : 0;
   const pjk = totalPajak(p.id);
+  const sp = pajakSplit(p);
   const ws = workersOf(p.id);
   const isDirect = (p.honor_source !== 'bendahara');
 
@@ -3127,9 +3166,15 @@ function vNadi() {
         '<div class="sub">' + paysCount + ' slip ' + (isDirect ? '• Ditransfer Unair' : 'tervalidasi') + '</div>' +
       '</button>' +
       '<button class="card" onclick="go(null, \'pajak\')">' +
-        '<div class="lab">PPh 21 Pajak</div>' +
-        '<div class="val" style="color:#10b981">' + rpC(pjk.pph21) + '</div>' +
-        '<div class="sub">' + (isDirect ? '<span class="pill info" style="font-size:9.5px;padding:1px 5px">🏛️ Dipotong Unair</span>' : '<span class="pill ok" style="font-size:10px;padding:1px 5px;font-weight:700">✓ LUNAS BPE</span>') + ' · Beban Riset ' + rpC(pjk.total) + '</div>' +
+        '<div class="lab">Sisa Pajak Disetor</div>' +
+        '<div class="val" style="color:' + (sp.sendiriSisa > 0 ? 'var(--warning)' : '#10b981') + '">' + rpC(sp.sendiriSisa) + '</div>' +
+        '<div class="sub">' +
+          (sp.sendiriSisa === 0
+            ? '<span class="pill ok" style="font-size:9.5px;padding:1px 5px">✓ Lunas Semua</span>'
+            : '<span class="pill warning" style="font-size:9.5px;padding:1px 5px">Harus dibayar</span>') +
+          (sp.sendiriLunas > 0 ? ' · Lunas ' + rpC(sp.sendiriLunas) : '') +
+          (sp.unairTotal > 0 ? '<br><span style="color:var(--info)">🏛️ ' + (isDirect ? 'Dipotong Unair' : 'Honor Tim') + ' ' + rpC(sp.unairTotal) + '</span>' : '') +
+        '</div>' +
       '</button>' +
     '</div>' +
 
@@ -5827,23 +5872,47 @@ window.pbDownloadHtml = function () {
 /* Sub-View: Pajak & Coretax DJP */
 function vPajak() {
   const p = P();
-  const pjk = totalPajak(p.id);
+  const sp = pajakSplit(p);
+  const isDirect = (p.honor_source !== 'bendahara');
   const pays = payrollsOf(p.id);
   const kd = getKetuaData('current');
 
   return '<div class="stack">' +
     backBar('Pajak &amp; Coretax DJP') +
     '<div class="card" style="background:var(--hero);color:var(--hero-ink)">' +
-      '<div class="lab" style="color:var(--hero-muted)">Total Pajak Dipotong &amp; Disetor</div>' +
-      '<div class="big">' + bigRp(pjk.total) + '</div>' +
+      '<div class="row between" style="align-items:center;gap:8px">' +
+        '<div class="lab" style="color:var(--hero-muted);margin:0">Sisa Pajak Harus Disetor Sendiri</div>' +
+        (sp.sendiriSisa === 0
+          ? '<span class="pill ok" style="font-size:10px;padding:2px 8px;font-weight:700">✓ Semua Lunas</span>'
+          : '<span class="pill warning" style="font-size:10px;padding:2px 8px;font-weight:700">' + sp.nBelum + ' baris belum lunas</span>') +
+      '</div>' +
+      '<div class="big">' + bigRp(sp.sendiriSisa) + '</div>' +
       '<div class="flow">' +
-        '<div>PPh 21 Honor<b>' + rpC(pjk.pph21) + '</b></div>' +
-        '<div>PPh 22 Belanja<b>' + rpC(pjk.pph22) + '</b></div>' +
-        '<div>PPh 23 Sewa/Jasa<b>' + rpC(pjk.pph23) + '</b></div>' +
+        '<div>Belum Diproses<b>' + rpC(sp.sendiriPending) + '</b></div>' +
+        '<div>Menunggu Bayar<b>' + rpC(sp.sendiriProses) + '</b></div>' +
+        '<div>Sudah Lunas<b>' + rpC(sp.sendiriLunas) + '</b></div>' +
+      '</div>' +
+      '<div class="tiny" style="margin-top:8px;color:var(--hero-muted);line-height:1.5">' +
+        'Total setor sendiri (Coretax): <b>' + rpC(sp.sendiriTotal) + '</b> · ' +
+        'PPh 21 Narasumber ' + rpC(sp.narTotal) + ' · PPh 23 Sewa ' + rpC(sp.pph23Total) + ' · PPh 4(2) Sewa Rumah ' + rpC(sp.pph42Total) +
       '</div>' +
     '</div>' +
 
-    '<button class="btn block" style="text-align:left;padding:12px 14px" onclick="go(null, \'bukpot\')">🧾 <b>Bukti Potong Narasumber &amp; Sewa</b><div class="tiny muted">Lembar kerja untuk Ketua: PPh 21, PPh 23, PPh 4(2)</div></button>' +
+    '<div class="card" style="background:linear-gradient(135deg, rgba(2,132,199,0.08), rgba(14,165,233,0.04));border:1.5px solid rgba(2,132,199,0.28);padding:14px 16px;border-radius:14px">' +
+      '<div class="row between" style="align-items:center;gap:8px">' +
+        '<div>' +
+          '<div class="tiny muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.3px">🏛️ ' + (isDirect ? 'Sudah Dipotong Langsung Unair' : 'PPh 21 Honor Tim Internal') + '</div>' +
+          '<div style="font-size:20px;font-weight:800;color:var(--info);margin-top:2px">' + rpC(sp.unairTotal) + '</div>' +
+        '</div>' +
+        '<span class="pill info" style="font-size:10.5px;padding:3px 9px;font-weight:700">' + (isDirect ? '✓ Tidak Perlu Disetor' : sp.unairCount + ' slip') + '</span>' +
+      '</div>' +
+      '<div class="tiny muted" style="margin-top:6px;line-height:1.5">' +
+        'PPh 21 Honor Tim Internal (' + sp.unairCount + ' slip)' + (isDirect ? ' — sudah dipotong &amp; disetor langsung oleh Ditkeu Unair.' : '.') +
+        '<br>Total akumulasi seluruh pajak proyek (Setor Sendiri + ' + (isDirect ? 'Potongan Unair' : 'Honor Tim') + '): <b>' + rpC(sp.grandTotal) + '</b>' +
+      '</div>' +
+    '</div>' +
+
+    '<button class="btn block" style="text-align:left;padding:12px 14px" onclick="go(null, \'bukpot\')">🧾 <b>Bukti Potong Narasumber &amp; Sewa</b><div class="tiny muted">Kelola status bayar, billing, NTPN &amp; unduh XML Coretax (sisa ' + rpC(sp.sendiriSisa) + ')</div></button>' +
 
     '<div class="card" style="background:linear-gradient(135deg, rgba(2,132,199,0.12), rgba(14,165,233,0.06));border:1.5px solid rgba(2,132,199,0.3);padding:14px 16px;border-radius:14px">' +
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">' +
@@ -5899,10 +5968,14 @@ function vPajak() {
               const w = S.workers.find(x => x.id === pay.wid);
               const isEnum = w && (w.role.toLowerCase().includes('survei') || w.role.toLowerCase().includes('enumerator'));
               const isKetua = w && ((w.role && w.role.toLowerCase().includes('ketua')) || (w.nik && w.nik.replace(/\D/g, '') === '3578047105750010'));
+              const isNar = w && /narasumber|pakar/i.test(w.role || '');
               const kop = isEnum ? '21-100-24' : (w && w.role.toLowerCase().includes('pengolah') ? '21-100-20' : '21-100-18');
+              const srcBadge = isNar
+                ? ' <span class="pill warning" style="font-size:9.5px;padding:1px 6px">🧾 Setor Sendiri</span>'
+                : (isDirect ? ' <span class="pill info" style="font-size:9.5px;padding:1px 6px">🏛️ Potongan Unair</span>' : '');
               return '<div class="it">' +
                 '<div class="t">' +
-                  '<b>' + esc(w ? w.name : 'Personel') + (isKetua ? ' <span class="pill ok" style="font-size:9.5px;padding:1px 6px">Ketua · SPT Tahunan</span>' : '') + '</b>' +
+                  '<b>' + esc(w ? w.name : 'Personel') + (isKetua ? ' <span class="pill ok" style="font-size:9.5px;padding:1px 6px">Ketua · SPT Tahunan</span>' : '') + srcBadge + '</b>' +
                   '<span>NIK: ' + esc(w ? w.nik : '—') + ' · KOP: ' + kop + ' · Bruto ' + rpC(pay.gross) + '</span>' +
                 '</div>' +
                 '<div class="r">' +
